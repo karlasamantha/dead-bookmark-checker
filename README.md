@@ -35,3 +35,7 @@ Everything runs in your browser, and the extension sends no data to its author o
 | `bookmarks` | List, remove and restore bookmarks |
 | `tabs`, `scripting`, access to all sites | Open each link and read whether the page is missing |
 | `storage` | Remember the last removal for undo |
+
+## License
+
+[MIT](LICENSE)
