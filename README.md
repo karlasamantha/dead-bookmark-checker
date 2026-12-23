@@ -1,0 +1,37 @@
+# Dead Bookmark Checker
+
+A small Chrome extension that opens your bookmarks a few at a time, finds pages that no longer exist, and removes the ones you confirm.
+
+## Install
+
+1. Download or clone this repository.
+2. Open `chrome://extensions` and turn on **Developer mode**.
+3. Click **Load unpacked** and choose this folder.
+
+## Use
+
+1. Open **Dead Bookmark Checker** from the Extensions menu (puzzle icon).
+2. Tick the folders to check and click **Check bookmarks**. Links open in background tabs, three at a time, and close by themselves.
+3. Review the **Dead** list, untick anything you want to keep, and click **Remove ticked bookmarks**.
+
+**Undo last removal** restores the most recent removal. Keep the checker tab open while it runs: closing it loses the results.
+
+## How it decides
+
+| List | Meaning |
+| --- | --- |
+| Dead | HTTP 404 or 410, or the page says it was not found (English and Portuguese) |
+| Unclear | Other HTTP errors, blocked checks, blank pages, failed loads, redirects to the home page |
+| Working | Everything else |
+
+Only bookmarks in the Dead list can be removed. Detection can be wrong: some sites show "not found" when you are signed out, so review the list first.
+
+## Privacy
+
+Everything runs in your browser, and the extension sends no data to its author or any other service. It does open each bookmark in the folders you tick, using your signed-in browser session.
+
+| Permission | Why |
+| --- | --- |
+| `bookmarks` | List, remove and restore bookmarks |
+| `tabs`, `scripting`, access to all sites | Open each link and read whether the page is missing |
+| `storage` | Remember the last removal for undo |

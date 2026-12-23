@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><title>Dead Bookmark Checker</title>
+<style>
+body{font:15px system-ui;max-width:900px;margin:32px auto;padding:0 16px;color-scheme:light dark}
+label{display:block;margin:8px 0}#folders{max-height:320px;overflow:auto;border:1px solid #8886;padding:4px 12px}input[type=text]{width:100%;padding:6px;box-sizing:border-box}
+button{padding:8px 14px;margin:12px 8px 12px 0}li{margin:6px 0;overflow-wrap:anywhere}small{opacity:.7}
+</style>
+<h1>Dead Bookmark Checker</h1>
+<h2>Folders</h2><button id="all">Tick all</button><button id="none">Untick all</button>
+<div id="folders"></div>
+<label>Skip bookmarks that come before this URL in its folder (optional) <input type="text" id="start"></label>
+<button id="go">Check bookmarks</button><button id="stop" disabled>Stop</button>
+<p id="status" role="status"></p>
+<h2>Dead (<span id="nd">0</span>)</h2><ul id="dead"></ul>
+<button id="remove" disabled>Remove ticked bookmarks</button><button id="undo" disabled>Undo last removal</button>
+<h2>Unclear, kept (<span id="nu">0</span>)</h2><ul id="unclear"></ul>
+<h2>Working, kept (<span id="nk">0</span>)</h2><ul id="ok"></ul>
+<script src="detect.js"></script><script src="page.js"></script>
