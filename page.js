@@ -1,4 +1,5 @@
 import { classify } from './detect.js';
+import { findDuplicates, extraCopies } from './duplicates.js';
 
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -9,11 +10,13 @@ const SCRIPT_TIMEOUT = 10000;
 const openTabs = new Set();
 let stopped = false;
 
-// Go, Remove and Undo never overlap: all three are disabled while one runs.
+// Checks, removals and Undo never overlap: all their buttons are disabled while one runs.
 let busy = false, checking = false, undoable = false;
 function updateButtons() {
   $('go').disabled = busy;
+  $('find').disabled = busy;
   $('stop').disabled = !checking;
+  $('removeCopies').disabled = busy || !$('sets').children.length;
   $('remove').disabled = busy || !$('dead').children.length;
   $('undo').disabled = busy || !undoable;
 }
@@ -110,8 +113,7 @@ function show(b, [kind, why]) {
   $({ dead: 'nd', unclear: 'nu', ok: 'nk' }[kind]).textContent = $(kind).children.length;
 }
 
-$('go').onclick = () => exclusive(async () => {
-  const start = norm($('start').value.trim());
+async function tickedLinks(start = '') {
   const list = [];
   for (const c of document.querySelectorAll('#folders input:checked')) {
     let links = (await chrome.bookmarks.getChildren(c.value).catch(() => [])).filter(isLink);
@@ -119,6 +121,11 @@ $('go').onclick = () => exclusive(async () => {
     if (i > 0) links = links.slice(i);
     list.push(...links.map(b => ({ ...b, path: c.dataset.path })));
   }
+  return list;
+}
+
+$('go').onclick = () => exclusive(async () => {
+  const list = await tickedLinks(norm($('start').value.trim()));
   if (!list.length) { $('status').textContent = 'Tick at least one folder with bookmarks.'; return; }
   for (const k of ['dead', 'unclear', 'ok']) $(k).replaceChildren();
   for (const k of ['nd', 'nu', 'nk']) $(k).textContent = 0;
@@ -136,33 +143,96 @@ $('go').onclick = () => exclusive(async () => {
 });
 $('stop').onclick = () => { stopped = true; };
 
+const showCopies = copies => {
+  const set = document.createElement('fieldset');
+  const group = 'keep' + copies[0].id;
+  for (const b of copies) {
+    const row = document.createElement('p');
+    row.className = 'copy';
+    const input = (type, text) => {
+      const i = Object.assign(document.createElement('input'), { type });
+      i.dataset.id = b.id; i.dataset.url = b.url;
+      const label = document.createElement('label'); label.append(i, ' ' + text); row.append(label);
+      return i;
+    };
+    const keep = input('radio', 'Keep');
+    keep.name = group; keep.checked = b === copies[0];
+    keep.onchange = () => tickExtras(set, copies);
+    input('checkbox', 'Remove');
+    const a = Object.assign(document.createElement('a'), { href: b.url, target: '_blank', textContent: b.title || b.url });
+    const added = b.dateAdded ? 'added ' + new Date(b.dateAdded).toLocaleDateString() : 'date unknown';
+    const s = document.createElement('small'); s.textContent = ` ${b.url} · ${b.path} · ${added}`;
+    row.append(a, s); set.append(row);
+  }
+  tickExtras(set, copies);
+  $('sets').append(set);
+};
+// The copy to keep cannot be ticked, so one always stays.
+function tickExtras(set, copies) {
+  const keepId = set.querySelector('input[type=radio]:checked').dataset.id;
+  const extra = extraCopies(copies, keepId);
+  for (const c of set.querySelectorAll('input[type=checkbox]')) {
+    c.disabled = c.dataset.id === keepId;
+    c.checked = extra.includes(c.dataset.id);
+  }
+}
+const countSets = () => { $('ns').textContent = $('sets').children.length; };
+
+$('find').onclick = () => exclusive(async () => {
+  const list = await tickedLinks();
+  if (!list.length) { $('status').textContent = 'Tick at least one folder with bookmarks.'; return; }
+  const sets = findDuplicates(list);
+  $('sets').replaceChildren();
+  sets.forEach(showCopies); countSets();
+  $('status').textContent = `Found ${sets.length} set(s) of duplicates in ${list.length} bookmarks. Nothing is removed until you click Remove.`;
+});
+
+// Only remove a copy while the one to keep is still there, unchanged.
+async function keptCopyExists(c) {
+  const keep = c.closest('fieldset').querySelector('input[type=radio]:checked');
+  if (!keep || keep.dataset.id === c.dataset.id) return false;
+  const [b] = await chrome.bookmarks.get(keep.dataset.id).catch(() => []);
+  return !!b && b.url === keep.dataset.url;
+}
+
+$('removeCopies').onclick = () => exclusive(async () => {
+  await removeTicked('#sets input[type=checkbox]:checked', keptCopyExists);
+  for (const set of [...$('sets').children]) if (set.children.length < 2) set.remove();
+  countSets();
+});
 $('remove').onclick = () => exclusive(async () => {
-  const ticked = document.querySelectorAll('#dead input:checked');
+  await removeTicked('#dead input:checked');
+  $('nd').textContent = $('dead').children.length;
+});
+
+async function removeTicked(selector, allowed = async () => true) {
+  const ticked = document.querySelectorAll(selector);
   if (!ticked.length) { $('status').textContent = 'Tick at least one bookmark to remove.'; return; }
   const previous = await loadRemoved();
   const removed = [];
   // The earlier removal stays undoable until something is removed now.
   const save = () => saveRemoved(removed.length ? removed : previous);
-  let changed = 0, failed = 0;
+  let changed = 0, failed = 0, alone = 0;
   for (const c of ticked) {
     const [b] = await chrome.bookmarks.get(c.dataset.id).catch(() => []);
     if (!b) { failed++; continue; }
     if (b.url !== c.dataset.url) { changed++; continue; }
+    if (!await allowed(c)) { alone++; continue; }
     removed.push({ parentId: b.parentId, index: b.index, title: b.title, url: b.url });
     try {
       await save(); // before removing, so a crash cannot lose the bookmark
       await chrome.bookmarks.remove(b.id);
-      c.closest('li').remove();
+      c.closest('li, .copy').remove();
     } catch (e) {
       console.error(e); failed++;
       removed.pop(); await save();
     }
   }
-  $('nd').textContent = $('dead').children.length;
   $('status').textContent = `Removed ${removed.length} bookmark(s).`
     + (changed ? ` Skipped ${changed} whose URL changed after the check.` : '')
+    + (alone ? ` Skipped ${alone} because the copy to keep was changed or removed.` : '')
     + (failed ? ` Could not remove ${failed}.` : '');
-});
+}
 
 // Returns false when the original folder is gone and the bookmark went to the default folder.
 async function restore({ parentId, index, title, url }) {

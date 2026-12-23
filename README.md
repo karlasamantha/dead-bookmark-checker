@@ -1,6 +1,6 @@
 # Dead Bookmark Checker
 
-A small Chrome extension that opens your bookmarks a few at a time, finds pages that no longer exist, and removes the ones you confirm.
+A small Chrome extension that opens your bookmarks a few at a time, finds pages that no longer exist, and removes the ones you confirm. It can also find duplicate bookmarks.
 
 ## Install
 
@@ -16,6 +16,15 @@ A small Chrome extension that opens your bookmarks a few at a time, finds pages 
 
 **Undo last removal** restores the most recent removal. Keep the checker tab open while it runs: closing it loses the results.
 
+## Find duplicates
+
+Tick the folders to compare and click **Find duplicates**. This opens no pages.
+
+- Two bookmarks are duplicates when their addresses match, ignoring only `http` or `https`, a trailing `/`, and tracking tags such as `utm_source` and `fbclid`.
+- The oldest copy is kept unless you choose another. The copy to keep cannot be removed.
+- Extra copies in the same folder start ticked. Copies in different folders are listed but start unticked.
+- Nothing goes until you click **Remove ticked duplicates**, and **Undo last removal** restores it.
+
 ## How it decides
 
 | List | Meaning |
@@ -24,7 +33,7 @@ A small Chrome extension that opens your bookmarks a few at a time, finds pages 
 | Unclear | Sign-in or access refusals (HTTP 401, 403, 407, 429), blocked checks, blank pages, failed loads, pages that never finish loading, redirects to the home page |
 | Working | Everything else |
 
-Only bookmarks in the Dead list can be removed. Detection can be wrong: some sites show "not found" when you are signed out, so review the list first.
+Of these lists, only bookmarks in Dead can be removed. Detection can be wrong: some sites show "not found" when you are signed out, so review the list first.
 
 An HTTP error sent with an empty body is listed as Unclear: Chrome shows its own error page there, and extensions cannot read it.
 
