@@ -5,7 +5,33 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const norm = u => u.replace(/\/+$/, '');
 const AT_ONCE = 3;
 const isLink = b => /^https?:/.test(b.url || '');
+const SCRIPT_TIMEOUT = 10000;
+const openTabs = new Set();
 let stopped = false;
+
+// Go, Remove and Undo never overlap: all three are disabled while one runs.
+let busy = false, checking = false, undoable = false;
+function updateButtons() {
+  $('go').disabled = busy;
+  $('stop').disabled = !checking;
+  $('remove').disabled = busy || !$('dead').children.length;
+  $('undo').disabled = busy || !undoable;
+}
+async function exclusive(action) {
+  if (busy) return;
+  busy = true; updateButtons();
+  try {
+    await action();
+  } catch (e) {
+    console.error(e); $('status').textContent = 'Something went wrong: ' + e.message;
+  } finally {
+    undoable = (await loadRemoved().catch(() => [])).length > 0;
+    busy = false; checking = false; updateButtons();
+  }
+}
+const loadRemoved = async () => (await chrome.storage.local.get('removed')).removed || [];
+const saveRemoved = removed =>
+  removed.length ? chrome.storage.local.set({ removed }) : chrome.storage.local.remove('removed');
 
 function readPage() {
   const nav = performance.getEntriesByType('navigation')[0];
@@ -16,45 +42,67 @@ function readPage() {
   };
 }
 
-async function inspect(tabId, url) {
+// Chrome waits for the page before running a script, which never ends if the page never finishes loading.
+const runInPage = tabId => Promise.race([
+  chrome.scripting.executeScript({ target: { tabId }, func: readPage }),
+  sleep(SCRIPT_TIMEOUT).then(() => { throw new Error('the page did not finish loading'); })
+]);
+
+// oldDocument is the document a retry should replace. Reading it again says nothing about the retry.
+async function inspect(tabId, url, oldDocument) {
   for (let i = 0; i < 30; i++) {
     await sleep(1000);
     if ((await chrome.tabs.get(tabId)).status === 'complete') break;
   }
-  let verdict, status;
+  let verdict, status, documentId;
   for (let i = 0; i < 3; i++) { // shops often draw the error after loading
     await sleep(2000);
-    const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: readPage });
+    const [r] = await runInPage(tabId);
+    ({ documentId } = r);
+    if (oldDocument && (!documentId || documentId === oldDocument)) {
+      verdict = ['unclear', 'the second try did not load'];
+      continue;
+    }
     status = r.result.status;
     verdict = classify({ ...r.result, url });
     if (verdict[0] === 'dead') break;
   }
-  return { verdict, status };
+  return { verdict, status, documentId };
 }
 
 async function check(b) {
   let tab;
   try {
     tab = await chrome.tabs.create({ url: b.url, active: false });
+    openTabs.add(tab.id);
     let result = await inspect(tab.id, b.url);
     if (result.verdict[0] === 'dead' && result.status >= 500) { // may be a brief outage, so try once more
+      if (!result.documentId) return ['unclear', 'could not try again'];
       await sleep(3000);
       await chrome.tabs.update(tab.id, { url: b.url });
-      result = await inspect(tab.id, b.url);
+      result = await inspect(tab.id, b.url, result.documentId);
     }
     return result.verdict;
   } catch (e) {
     return ['unclear', 'could not load: ' + e.message];
   } finally {
-    if (tab) await chrome.tabs.remove(tab.id).catch(() => {});
+    if (tab) {
+      await chrome.tabs.remove(tab.id).catch(() => {});
+      openTabs.delete(tab.id);
+    }
   }
 }
+// Best effort: closing the checker should not leave its tabs behind.
+addEventListener('pagehide', () => {
+  stopped = true;
+  for (const id of openTabs) chrome.tabs.remove(id).catch(() => {});
+});
 
 function show(b, [kind, why]) {
   const li = document.createElement('li');
   if (kind === 'dead') {
     const c = Object.assign(document.createElement('input'), { type: 'checkbox', checked: true });
-    c.dataset.id = b.id; li.append(c, ' ');
+    c.dataset.id = b.id; c.dataset.url = b.url; li.append(c, ' ');
   }
   const a = Object.assign(document.createElement('a'), { href: b.url, target: '_blank', textContent: b.title || b.url });
   const s = document.createElement('small'); s.textContent = ' ' + [why, b.path].filter(Boolean).join(' · ');
@@ -62,9 +110,7 @@ function show(b, [kind, why]) {
   $({ dead: 'nd', unclear: 'nu', ok: 'nk' }[kind]).textContent = $(kind).children.length;
 }
 
-$('go').onclick = async () => {
-  for (const k of ['dead', 'unclear', 'ok']) $(k).replaceChildren();
-  for (const k of ['nd', 'nu', 'nk']) $(k).textContent = 0;
+$('go').onclick = () => exclusive(async () => {
   const start = norm($('start').value.trim());
   const list = [];
   for (const c of document.querySelectorAll('#folders input:checked')) {
@@ -74,7 +120,9 @@ $('go').onclick = async () => {
     list.push(...links.map(b => ({ ...b, path: c.dataset.path })));
   }
   if (!list.length) { $('status').textContent = 'Tick at least one folder with bookmarks.'; return; }
-  stopped = false; $('go').disabled = true; $('remove').disabled = true; $('stop').disabled = false;
+  for (const k of ['dead', 'unclear', 'ok']) $(k).replaceChildren();
+  for (const k of ['nd', 'nu', 'nk']) $(k).textContent = 0;
+  stopped = false; checking = true; updateButtons();
   let done = 0, next = 0;
   const progress = () => { $('status').textContent = `Checked ${done} of ${list.length}…`; };
   progress();
@@ -85,35 +133,61 @@ $('go').onclick = async () => {
     }
   }));
   $('status').textContent = `${stopped ? 'Stopped' : 'Finished'}: checked ${done} of ${list.length}. Nothing is removed until you click Remove.`;
-  $('go').disabled = false; $('stop').disabled = true; $('remove').disabled = !$('dead').children.length;
-};
+});
 $('stop').onclick = () => { stopped = true; };
 
-$('remove').onclick = async () => {
-  $('remove').disabled = true;
+$('remove').onclick = () => exclusive(async () => {
+  const ticked = document.querySelectorAll('#dead input:checked');
+  if (!ticked.length) { $('status').textContent = 'Tick at least one bookmark to remove.'; return; }
+  const previous = await loadRemoved();
   const removed = [];
-  for (const c of document.querySelectorAll('#dead input:checked')) {
+  // The earlier removal stays undoable until something is removed now.
+  const save = () => saveRemoved(removed.length ? removed : previous);
+  let changed = 0, failed = 0;
+  for (const c of ticked) {
+    const [b] = await chrome.bookmarks.get(c.dataset.id).catch(() => []);
+    if (!b) { failed++; continue; }
+    if (b.url !== c.dataset.url) { changed++; continue; }
+    removed.push({ parentId: b.parentId, index: b.index, title: b.title, url: b.url });
     try {
-      const [b] = await chrome.bookmarks.get(c.dataset.id);
-      removed.push({ parentId: b.parentId, index: b.index, title: b.title, url: b.url });
-      await chrome.storage.local.set({ removed });
+      await save(); // before removing, so a crash cannot lose the bookmark
       await chrome.bookmarks.remove(b.id);
       c.closest('li').remove();
-    } catch (e) { console.error(e); }
+    } catch (e) {
+      console.error(e); failed++;
+      removed.pop(); await save();
+    }
   }
   $('nd').textContent = $('dead').children.length;
-  $('remove').disabled = !$('dead').children.length;
-  $('undo').disabled = !removed.length;
-  $('status').textContent = `Removed ${removed.length} bookmark(s).`;
-};
-$('undo').onclick = async () => {
-  $('undo').disabled = true;
-  const { removed = [] } = await chrome.storage.local.get('removed');
-  for (const b of removed.reverse()) await chrome.bookmarks.create(b);
-  await chrome.storage.local.remove('removed');
-  $('status').textContent = `Restored ${removed.length} bookmark(s).`;
-};
-chrome.storage.local.get('removed').then(r => { $('undo').disabled = !r.removed?.length; });
+  $('status').textContent = `Removed ${removed.length} bookmark(s).`
+    + (changed ? ` Skipped ${changed} whose URL changed after the check.` : '')
+    + (failed ? ` Could not remove ${failed}.` : '');
+});
+
+// Returns false when the original folder is gone and the bookmark went to the default folder.
+async function restore({ parentId, index, title, url }) {
+  const siblings = await chrome.bookmarks.getChildren(parentId).catch(() => null);
+  await chrome.bookmarks.create(siblings
+    ? { parentId, index: Math.min(index, siblings.length), title, url }
+    : { title, url });
+  return !!siblings;
+}
+$('undo').onclick = () => exclusive(async () => {
+  const left = await loadRemoved();
+  let restored = 0, moved = 0;
+  for (let i = left.length - 1; i >= 0; i--) { // last removed first, so each index is right again
+    try {
+      if (!await restore(left[i])) moved++;
+    } catch (e) { console.error(e); continue; }
+    restored++;
+    left.splice(i, 1);
+    await saveRemoved(left); // so a retry cannot restore it twice
+  }
+  $('status').textContent = `Restored ${restored} bookmark(s).`
+    + (moved ? ` ${moved} went to the default folder because the original folder is gone.` : '')
+    + (left.length ? ` Could not restore ${left.length}. Click Undo to try again.` : '');
+});
+exclusive(async () => {}); // enables Undo if an earlier removal is stored
 
 async function listFolders() {
   const walk = (n, path) => {
