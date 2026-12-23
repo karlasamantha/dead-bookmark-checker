@@ -20,8 +20,8 @@ A small Chrome extension that opens your bookmarks a few at a time, finds pages 
 
 | List | Meaning |
 | --- | --- |
-| Dead | HTTP 404 or 410, or the page says it was not found (English and Portuguese) |
-| Unclear | Other HTTP errors, blocked checks, blank pages, failed loads, redirects to the home page |
+| Dead | An HTTP error such as 404, 410, 500 or 503, or the page says it was not found (English and Portuguese). Server errors (5xx) are tried twice |
+| Unclear | Sign-in or access refusals (HTTP 401, 403, 407, 429), blocked checks, blank pages, failed loads, redirects to the home page |
 | Working | Everything else |
 
 Only bookmarks in the Dead list can be removed. Detection can be wrong: some sites show "not found" when you are signed out, so review the list first.
@@ -35,6 +35,14 @@ Everything runs in your browser, and the extension sends no data to its author o
 | `bookmarks` | List, remove and restore bookmarks |
 | `tabs`, `scripting`, access to all sites | Open each link and read whether the page is missing |
 | `storage` | Remember the last removal for undo |
+
+## Development
+
+```bash
+npm install
+npm test
+npm run lint
+```
 
 ## License
 

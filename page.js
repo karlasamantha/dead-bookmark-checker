@@ -1,3 +1,5 @@
+import { classify } from './detect.js';
+
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const norm = u => u.replace(/\/+$/, '');
@@ -14,22 +16,33 @@ function readPage() {
   };
 }
 
+async function inspect(tabId, url) {
+  for (let i = 0; i < 30; i++) {
+    await sleep(1000);
+    if ((await chrome.tabs.get(tabId)).status === 'complete') break;
+  }
+  let verdict, status;
+  for (let i = 0; i < 3; i++) { // shops often draw the error after loading
+    await sleep(2000);
+    const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: readPage });
+    status = r.result.status;
+    verdict = classify({ ...r.result, url });
+    if (verdict[0] === 'dead') break;
+  }
+  return { verdict, status };
+}
+
 async function check(b) {
   let tab;
   try {
     tab = await chrome.tabs.create({ url: b.url, active: false });
-    for (let i = 0; i < 30; i++) {
-      await sleep(1000);
-      if ((await chrome.tabs.get(tab.id)).status === 'complete') break;
+    let result = await inspect(tab.id, b.url);
+    if (result.verdict[0] === 'dead' && result.status >= 500) { // may be a brief outage, so try once more
+      await sleep(3000);
+      await chrome.tabs.update(tab.id, { url: b.url });
+      result = await inspect(tab.id, b.url);
     }
-    let result;
-    for (let i = 0; i < 3; i++) { // shops often draw the error after loading
-      await sleep(2000);
-      const [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readPage });
-      result = classify({ ...r.result, url: b.url });
-      if (result[0] === 'dead') break;
-    }
-    return result;
+    return result.verdict;
   } catch (e) {
     return ['unclear', 'could not load: ' + e.message];
   } finally {
